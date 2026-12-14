@@ -3,9 +3,11 @@ name: redis-bench
 services:
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    command: ["redis-server", "--save", "", "--appendonly", "yes"]
     ports:
       - "127.0.0.1:16379:6379"
+    volumes:
+      - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -27,5 +29,17 @@ services:
       timeout: 2s
       retries: 15
 
+  benchmark:
+    build: .
+    environment:
+      REDIS: redis:6379
+      POSTGRES: postgres://postgres:bench@postgres:5432/bench?sslmode=disable
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
 volumes:
+  redis-data:
   postgres-data:
