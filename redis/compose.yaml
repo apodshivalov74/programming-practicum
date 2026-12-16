@@ -1,0 +1,56 @@
+name: redis-bench
+
+x-go-app: &go-app
+  build: .
+  environment:
+    REDIS: redis:6379
+    POSTGRES: postgres://postgres:bench@postgres:5432/bench?sslmode=disable
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:16379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: bench
+      POSTGRES_PASSWORD: bench
+    ports:
+      - "127.0.0.1:15433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "bench"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  consumer:
+    <<: *go-app
+    command: ["-consumer"]
+    restart: on-failure
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  benchmark:
+    <<: *go-app
+    depends_on:
+      consumer:
+        condition: service_started
+
+volumes:
+  redis-data:
+  postgres-data:
