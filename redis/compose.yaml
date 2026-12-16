@@ -1,5 +1,11 @@
 name: redis-bench
 
+x-go-app: &go-app
+  build: .
+  environment:
+    REDIS: redis:6379
+    POSTGRES: postgres://postgres:bench@postgres:5432/bench?sslmode=disable
+
 services:
   redis:
     image: redis:7-alpine
@@ -29,16 +35,21 @@ services:
       timeout: 2s
       retries: 15
 
-  benchmark:
-    build: .
-    environment:
-      REDIS: redis:6379
-      POSTGRES: postgres://postgres:bench@postgres:5432/bench?sslmode=disable
+  consumer:
+    <<: *go-app
+    command: ["-consumer"]
+    restart: on-failure
     depends_on:
       redis:
         condition: service_healthy
       postgres:
         condition: service_healthy
+
+  benchmark:
+    <<: *go-app
+    depends_on:
+      consumer:
+        condition: service_started
 
 volumes:
   redis-data:

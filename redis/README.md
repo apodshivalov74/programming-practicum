@@ -6,8 +6,8 @@
 docker compose run --build --rm benchmark
 ```
 
-Замеры появятся в терминале и сохранятся в обеих базах.
-Остановить базы можно командой `docker compose down`.
+Продюсер добавляет замеры в поток Redis `benchmark:reports` командой `XADD`. Консьюмер читает их через `XREADGROUP`, сохраняет в Redis и PostgreSQL и подтверждает через `XACK`. Его лог можно посмотреть через `docker compose logs consumer`.
+Остановить сервисы можно командой `docker compose down`.
 
 ## Что такое Kafka
 

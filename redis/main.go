@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,19 +25,20 @@ type metric struct {
 
 func main() {
 	count := flag.Int("n", 10_000, "число записей для каждой базы")
+	consumer := flag.Bool("consumer", false, "читать отчёты из Redis Streams")
 	flag.Parse()
 	if *count < 1 {
 		log.Fatal("-n должно быть больше нуля")
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *count); err != nil {
+	if err := run(ctx, *count, *consumer); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, count int) error {
+func run(ctx context.Context, count int, consumer bool) error {
 	redisAddr := os.Getenv("REDIS")
 	if redisAddr == "" {
 		redisAddr = "127.0.0.1:16379"
@@ -46,7 +47,6 @@ func run(ctx context.Context, count int) error {
 	if postgresURL == "" {
 		postgresURL = "postgres://postgres:bench@127.0.0.1:15433/bench?sslmode=disable"
 	}
-
 	redisClient := redis.NewClient(&redis.Options{Addr: redisAddr, MaxRetries: -1})
 	defer redisClient.Close()
 
@@ -61,6 +61,10 @@ func run(ctx context.Context, count int) error {
 	}
 	defer postgres.Close(context.Background())
 	cancel()
+
+	if consumer {
+		return consumeReports(ctx, redisClient, postgres)
+	}
 
 	runID := rand.Text()
 	table := pgx.Identifier{"redis_bench_" + runID}.Sanitize()
@@ -121,7 +125,7 @@ func run(ctx context.Context, count int) error {
 	postgresRead := printTime("Чтение из PostgreSQL", time.Since(start), count)
 
 	metrics := []metric{redisWrite, redisRead, postgresWrite, postgresRead}
-	return saveResults(ctx, redisClient, postgres, runID, count, metrics)
+	return sendReport(ctx, redisClient, runID, count, metrics)
 }
 
 func printTime(name string, elapsed time.Duration, count int) metric {
@@ -135,39 +139,6 @@ func printTime(name string, elapsed time.Duration, count int) metric {
 	fmt.Printf("%s — всего %.2f мс, в среднем %.2f мкс, %.0f запросов/с\n",
 		result.Operation, result.TotalMS, result.AverageUS, result.OpsPerSecond)
 	return result
-}
-
-func saveResults(ctx context.Context, redisClient *redis.Client, postgres *pgx.Conn, runID string, count int, metrics []metric) error {
-	report := struct {
-		Count   int      `json:"count"`
-		Metrics []metric `json:"metrics"`
-	}{Count: count, Metrics: metrics}
-	data, err := json.Marshal(report)
-	if err != nil {
-		return fmt.Errorf("подготовка отчёта: %w", err)
-	}
-
-	_, err = postgres.Exec(ctx, `CREATE TABLE IF NOT EXISTS benchmark_results (
-		run_id text PRIMARY KEY,
-		created_at timestamptz NOT NULL DEFAULT now(),
-		result jsonb NOT NULL
-	)`)
-	if err != nil {
-		return fmt.Errorf("создание таблицы результатов: %w", err)
-	}
-	_, err = postgres.Exec(ctx, "INSERT INTO benchmark_results (run_id, result) VALUES ($1, $2)", runID, data)
-	if err != nil {
-		return fmt.Errorf("сохранение результата в PostgreSQL: %w", err)
-	}
-
-	key := "benchmark:result:" + runID
-	if err := redisClient.Set(ctx, key, data, 0).Err(); err != nil {
-		return fmt.Errorf("сохранение результата %s в Redis (в PostgreSQL результат записан): %w", runID, err)
-	}
-
-	fmt.Printf("\nРезультат в Redis: %s\n", key)
-	fmt.Printf("Результат в PostgreSQL: benchmark_results, run_id = %s\n", runID)
-	return nil
 }
 
 func cleanup(redisClient *redis.Client, postgres *pgx.Conn, table string, keys []string) {
